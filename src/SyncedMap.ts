@@ -1,5 +1,6 @@
 // SyncedMap.ts
-import { Client, redisErrorHandler } from './RedisStringsHandler';
+import { Client, scan, configGet } from './RedisClient';
+import { redisErrorHandler } from './RedisStringsHandler';
 import { debugVerbose, debug } from './utils/debug';
 
 type CustomizedSync = {
@@ -125,7 +126,7 @@ export class SyncedMap<V> {
         const remoteKeysPortion = await redisErrorHandler(
           'SyncedMap.cleanupKeysNotInRedis(), operation: scan ' +
             this.keyPrefix,
-          this.client.scan(cursor, scanOptions),
+          scan(this.client, cursor, scanOptions),
         );
         remoteKeys = remoteKeys.concat(remoteKeysPortion.keys);
         cursor = remoteKeysPortion.cursor;
@@ -221,29 +222,33 @@ export class SyncedMap<V> {
       if (
         (process.env.SKIP_KEYSPACE_CONFIG_CHECK || '').toUpperCase() !== 'TRUE'
       ) {
-        const keyspaceEventConfig = (
-          await this.subscriberClient.configGet('notify-keyspace-events')
-        )?.['notify-keyspace-events'];
-        if (!keyspaceEventConfig.includes('E')) {
-          throw new Error(
-            'Keyspace event configuration is set to "' +
-              keyspaceEventConfig +
-              "\" but has to include 'E' for Keyevent events, published with __keyevent@<db>__ prefix. We recommend to set it to 'Exe' like so `redis-cli -h localhost config set notify-keyspace-events Exe`",
-          );
-        }
-        if (
-          !keyspaceEventConfig.includes('A') &&
-          !(
-            keyspaceEventConfig.includes('x') &&
-            keyspaceEventConfig.includes('e')
-          )
-        ) {
-          throw new Error(
-            'Keyspace event configuration is set to "' +
-              keyspaceEventConfig +
-              "\" but has to include 'A' or 'x' and 'e' for expired and evicted events. We recommend to set it to 'Exe' like so `redis-cli -h localhost config set notify-keyspace-events Exe`",
-          );
-        }
+        const configs = await configGet(
+          this.subscriberClient,
+          'notify-keyspace-events',
+        );
+        configs.forEach((config) => {
+          const keyspaceEventConfig = config?.['notify-keyspace-events'];
+          if (!keyspaceEventConfig.includes('E')) {
+            throw new Error(
+              'Keyspace event configuration is set to "' +
+                keyspaceEventConfig +
+                "\" but has to include 'E' for Keyevent events, published with __keyevent@<db>__ prefix. We recommend to set it to 'Exe' like so `redis-cli -h localhost config set notify-keyspace-events Exe`",
+            );
+          }
+          if (
+            !keyspaceEventConfig.includes('A') &&
+            !(
+              keyspaceEventConfig.includes('x') &&
+              keyspaceEventConfig.includes('e')
+            )
+          ) {
+            throw new Error(
+              'Keyspace event configuration is set to "' +
+                keyspaceEventConfig +
+                "\" but has to include 'A' or 'x' and 'e' for expired and evicted events. We recommend to set it to 'Exe' like so `redis-cli -h localhost config set notify-keyspace-events Exe`",
+            );
+          }
+        });
       }
 
       await Promise.all([

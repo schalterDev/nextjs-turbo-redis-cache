@@ -1,12 +1,14 @@
-import { commandOptions, createClient, RedisClientOptions } from 'redis';
+import {
+  commandOptions,
+  createClient,
+  createCluster,
+  RedisClientOptions,
+} from 'redis';
+import { Client, isClientReady } from './RedisClient';
 import { SyncedMap } from './SyncedMap';
 import { DeduplicatedRequestHandler } from './DeduplicatedRequestHandler';
 import { debug } from './utils/debug';
 import { bufferReviver, bufferReplacer } from './utils/json';
-
-export type CommandOptions = ReturnType<typeof commandOptions>;
-export type Client = ReturnType<typeof createClient>;
-
 export type CacheEntry = {
   value: unknown;
   lastModified: number;
@@ -53,6 +55,22 @@ export type CreateRedisStringsHandlerOptions = {
           : 'redis://localhost:6379'
    */
   redisUrl?: string;
+  /** Redis Cluster configuration to use instead of single node Redis. Will override redisUrl.
+   * @default undefined
+   */
+  redisCluster?: {
+    /** An array of root nodes that are part of the cluster, which will be used to get the cluster topology.
+     * There is no need to specify every node in the cluster: 3 should be enough to reliably connect and obtain the cluster configuration from the server
+     * See: https://github.com/redis/node-redis/blob/master/docs/clustering.md
+     */
+    rootNodeUrls: string[];
+    /** Use Redis replicas for read operations
+     * When true, distribute load by executing readonly commands across all cluster nodes. When false, only use master nodes
+     * See: https://github.com/redis/node-redis/blob/master/docs/clustering.md
+     * @default false
+     */
+    useReplicas?: boolean;
+  };
   /** Redis database number to use. Uses DB 0 for production, DB 1 otherwise
    * @default process.env.VERCEL_ENV === 'production' ? 0 : 1
    */
@@ -145,6 +163,7 @@ export default class RedisStringsHandler {
       : process.env.REDISHOST
         ? `redis://${process.env.REDISHOST}:${process.env.REDISPORT}`
         : 'redis://localhost:6379',
+    redisCluster = undefined,
     database = process.env.VERCEL_ENV === 'production' ? 0 : 1,
     keyPrefix = process.env.VERCEL_URL || 'UNDEFINED_URL_',
     sharedTagsKey = '__sharedTags__',
@@ -175,14 +194,26 @@ export default class RedisStringsHandler {
       this.getTimeoutMs = getTimeoutMs;
 
       try {
-        // Create Redis client with properly typed configuration
-        this.client = createClient({
-          url: redisUrl,
+        const clientConfiguration = {
           pingInterval: 10_000, // Useful with Redis deployments that do not use TCP Keep-Alive. Restarts the connection if it is idle for too long.
           ...(database !== 0 ? { database } : {}),
           ...(socketOptions ? { socket: { ...socketOptions } } : {}),
           ...(clientOptions || {}),
-        });
+        };
+
+        if (redisCluster) {
+          this.client = createCluster({
+            rootNodes: redisCluster.rootNodeUrls.map((url) => ({ url })),
+            useReplicas: redisCluster.useReplicas || false,
+            defaults: clientConfiguration,
+          });
+        } else {
+          // Create Redis client with properly typed configuration
+          this.client = createClient({
+            url: redisUrl,
+            ...clientConfiguration,
+          });
+        }
 
         this.client.on('error', (error) => {
           console.error(
@@ -332,7 +363,7 @@ export default class RedisStringsHandler {
       ),
     ]);
     this.clientReadyCalls = 0;
-    if (!this.client.isReady) {
+    if (!isClientReady(this.client)) {
       throw new Error(
         'assertClientIsReady: Redis client is not ready yet or connection is lost.',
       );
